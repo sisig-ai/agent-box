@@ -33,14 +33,16 @@ export function renderMarkdown(md: string): string {
 /* Enable task checkboxes in rendered markdown that has click handling
    (kanban card bodies, sitrep preview): strip marked's `disabled` so the
    boxes stay usable across re-renders, and number each one so click
-   handlers can find their markdown line via data-task. */
+   handlers can find their markdown line via data-task. Checked items also
+   carry data-task-done so previews can hide completed work with CSS. */
 export function enableTasks(html: string): string {
   let i = 0;
   return html.replace(/<input([^>]*?)type="checkbox"([^>]*?)>/g, (_m, before: string, after: string) => {
     const attrs = `${before}${after}`
       .replace(/\sdisabled(="")?/g, "")
       .replace(/\schecked(="")?/g, ' checked=""');
-    return `<input${attrs} type="checkbox" data-task="${i++}">`;
+    const done = attrs.includes(' checked=""') ? ' data-task-done=""' : "";
+    return `<input${attrs} type="checkbox" data-task="${i++}"${done}>`;
   });
 }
 

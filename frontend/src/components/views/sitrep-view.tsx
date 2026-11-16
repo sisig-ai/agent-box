@@ -84,6 +84,7 @@ export function SitrepView() {
   const [date, setDate] = useState(todayStr());
   const [content, setContent] = useState("");
   const [tab, setTab] = useState<"preview" | "edit">("preview");
+  const [hideDone, setHideDone] = useState(false); // persisted via "sitrep.hideDone"
   const [saveState, setSaveState] = useState<{ text: string; cls: SaveCls }>({ text: "ready", cls: "ready" });
 
   const [schedWeek, setSchedWeek] = useState(weekStart(todayStr()));
@@ -342,6 +343,7 @@ export function SitrepView() {
   /* ----- boot + unload beacon ----- */
 
   useEffect(() => {
+    try { setHideDone(localStorage.getItem("sitrep.hideDone") === "1"); } catch { /* storage blocked */ }
     void load(live.current.date);
     void loadSchedule(live.current.date);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -418,6 +420,14 @@ export function SitrepView() {
           <button type="button" className={`tab-btn${tab === "edit" ? " active" : ""}`} onClick={() => setTab("edit")}>
             edit
           </button>
+          <button
+            type="button"
+            className={`tab-btn${hideDone ? " active" : ""}`}
+            aria-pressed={hideDone}
+            onClick={() => { const next = !hideDone; setHideDone(next); try { localStorage.setItem("sitrep.hideDone", next ? "1" : "0"); } catch { /* storage blocked */ } }}
+          >
+            hide done
+          </button>
         </div>
 
         <div className="sitrep-panes">
@@ -432,7 +442,7 @@ export function SitrepView() {
               spellCheck={false}
             />
           ) : (
-            <div ref={previewRef} className="sitrep-preview" onClick={onPreviewChange}>
+            <div ref={previewRef} className={`sitrep-preview${hideDone ? " hide-done" : ""}`} onClick={onPreviewChange}>
               {previewHtml ? (
                 <div className="sitrep-md" dangerouslySetInnerHTML={{ __html: previewHtml }} />
               ) : (
