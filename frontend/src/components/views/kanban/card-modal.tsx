@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   opsboardApi, type Card, type Comment, type Lane, type Opname, type Subtask,
 } from "@/lib/api";
-import { renderMarkdown, toggleTask } from "@/lib/markdown";
+import { enableTasks, renderMarkdown, toggleTask } from "@/lib/markdown";
 import { cardSignature, markRead, newComments } from "@/lib/attention";
 import { relStamp, fmtTime } from "@/lib/format";
 import { useModal } from "@/components/modal-provider";
@@ -600,16 +600,4 @@ export function CardModal(props: CardModalProps) {
       </div>
     </div>
   );
-}
-
-// Enable task checkboxes in rendered card bodies: strip marked's `disabled`
-// and number each checkbox so clicks can find their markdown line.
-function enableTasks(html: string): string {
-  let i = 0;
-  return html.replace(/<input([^>]*?)type="checkbox"([^>]*?)>/g, (_m, before: string, after: string) => {
-    const attrs = `${before}${after}`
-      .replace(/\sdisabled(="")?/g, "")
-      .replace(/\schecked(="")?/g, ' checked=""');
-    return `<input${attrs} type="checkbox" data-task="${i++}">`;
-  });
 }

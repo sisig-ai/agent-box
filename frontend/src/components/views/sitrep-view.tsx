@@ -16,6 +16,7 @@ import {
 } from "react";
 import { notesApi } from "@/lib/api";
 import {
+  enableTasks,
   parseSchedule,
   rebaseToggle,
   renderMarkdown,
@@ -319,7 +320,10 @@ export function SitrepView() {
 
   /* ----- derived ----- */
 
-  const previewHtml = useMemo(() => (content.trim() ? renderMarkdown(content) : ""), [content]);
+  /* marked renders task checkboxes `disabled`; enableTasks strips that at
+     render time, so ticking stays possible no matter how often React
+     re-commits the preview markup. */
+  const previewHtml = useMemo(() => (content.trim() ? enableTasks(renderMarkdown(content)) : ""), [content]);
   const extraHtml = useMemo(() => (schedExtra ? renderMarkdown(schedExtra) : ""), [schedExtra]);
 
   const wordText = useMemo(() => {
@@ -334,15 +338,6 @@ export function SitrepView() {
     const [ty, tm, td] = todayStr().split("-").map(Number);
     return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(wy, wm - 1, wd)) / 86400000);
   }, [schedWeek]);
-
-  // marked renders task checkboxes disabled; the preview ticks them live.
-  useEffect(() => {
-    const box = previewRef.current;
-    if (!box) return;
-    box.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach((cb) => {
-      cb.disabled = false;
-    });
-  }, [previewHtml, tab]);
 
   /* ----- boot + unload beacon ----- */
 
