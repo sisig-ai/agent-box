@@ -13,22 +13,26 @@ already reaches them.
 import queue
 import threading
 
+import numpy as np
+
 from . import config, db
 from .dates import now_iso
 from .embed import (
     DEFAULT_MIN_SCORE,
     EXCERPT_CHARS,
     EmbedError,
+    VectorCache,
     chunk,
     content_hash,
-    cosine,
     document_input,
     embed_texts,
     order_hits,
     pack,
     query_input,
-    unpack,
 )
+
+# One shared in-RAM vector index; the embed worker keeps it current.
+_CACHE = VectorCache()
 
 _AUTO_INDEX = True
 _QUEUE = queue.Queue()
@@ -76,6 +80,7 @@ def drop(card_id, conn=None):
     try:
         with conn:
             conn.execute("DELETE FROM kanban_embedding WHERE card_id = ?", (card_id,))
+        _CACHE.replace_key(conn, "kanban_embedding", "card_id", config.EMBED_MODEL, card_id)
     finally:
         if own:
             conn.close()
@@ -101,6 +106,7 @@ def index_card(conn, card_id, model=None):
                 "UPDATE kanban_card SET embed_hash = ?, embed_model = ?, embed_at = ? WHERE id = ?",
                 (input_hash(text), model, stamp, card_id),
             )
+        _CACHE.replace_key(conn, "kanban_embedding", "card_id", model, card_id)
         return 0
     vectors = embed_texts([document_input(piece) for piece in pieces])
     with conn:
@@ -119,6 +125,7 @@ def index_card(conn, card_id, model=None):
             "UPDATE kanban_card SET embed_hash = ?, embed_model = ?, embed_at = ? WHERE id = ?",
             (input_hash(text), model, stamp, card_id),
         )
+    _CACHE.replace_key(conn, "kanban_embedding", "card_id", model, card_id)
     return len(pieces)
 
 
@@ -208,39 +215,63 @@ def search(
     recency_weight=None,
     recency_tau_days=None,
 ):
-    """Cosine-rank card chunks; best chunk per card wins."""
+    """Cosine-rank card chunks; best chunk per card wins.
+
+    Scored from the in-RAM vector cache with one matvec; card metadata is
+    fetched only for cards whose best chunk clears the threshold, under the
+    same archived/lane/owner/opname filters as before.
+    """
     query = (query or "").strip()
     if not query:
         raise EmbedError("q is required")
-    vector = embed_texts([query_input(query)])[0]
+    vector = np.asarray(embed_texts([query_input(query)])[0], dtype=np.float32)
     own = conn is None
     conn = conn or db.connect()
     try:
-        clauses, args = ["e.model = ?", "c.parent_id IS NULL"], [config.EMBED_MODEL]
-        if archived == "exclude":
-            clauses.append("c.archived_at IS NULL")
-        elif archived == "only":
-            clauses.append("c.archived_at IS NOT NULL")
-        if not any(clause.startswith("c.parent_id") for clause in clauses):
-            clauses.append("c.parent_id IS NULL")
-        if lane_id is not None:
-            clauses.append("c.lane_id = ?")
-            args.append(lane_id)
-        if owner:
-            clauses.append("c.owner = ? COLLATE NOCASE")
-            args.append(owner)
-        if opname:
-            clauses.append("c.opname = ? COLLATE NOCASE")
-            args.append(opname)
-        rows = conn.execute(
-            "SELECT e.card_id, e.vector, e.text, c.title, c.owner, c.opname, c.lane_id,"
-            " c.archived_at, c.updated_at, l.name AS lane"
-            " FROM kanban_embedding e"
-            " JOIN kanban_card c ON c.id = e.card_id"
-            " JOIN kanban_lane l ON l.id = c.lane_id"
-            " WHERE " + " AND ".join(clauses),
-            args,
-        ).fetchall()
+        matrix, rows, _key_rows = _CACHE.snapshot(
+            conn, "kanban_embedding", "card_id", config.EMBED_MODEL
+        )
+        if matrix.shape[1] == len(vector):
+            scores = matrix @ vector
+        else:
+            scores = np.zeros(0, dtype=np.float32)
+        threshold = DEFAULT_MIN_SCORE if min_score is None else float(min_score)
+        best_chunk = {}
+        for i in np.nonzero(scores >= threshold)[0]:
+            card_id = rows[i][0]
+            score = float(scores[i])
+            current = best_chunk.get(card_id)
+            if current is None or score > current[0]:
+                best_chunk[card_id] = (score, int(i))
+        meta = {}
+        if best_chunk:
+            clauses, args = ["c.parent_id IS NULL"], []
+            if archived == "exclude":
+                clauses.append("c.archived_at IS NULL")
+            elif archived == "only":
+                clauses.append("c.archived_at IS NOT NULL")
+            if lane_id is not None:
+                clauses.append("c.lane_id = ?")
+                args.append(lane_id)
+            if owner:
+                clauses.append("c.owner = ? COLLATE NOCASE")
+                args.append(owner)
+            if opname:
+                clauses.append("c.opname = ? COLLATE NOCASE")
+                args.append(opname)
+            where = " AND ".join(clauses)
+            ids = list(best_chunk)
+            for start in range(0, len(ids), 500):
+                batch = ids[start : start + 500]
+                marks = ",".join("?" for _ in batch)
+                for row in conn.execute(
+                    "SELECT c.id, c.title, c.owner, c.opname, c.lane_id,"
+                    " c.archived_at, c.updated_at, l.name AS lane"
+                    " FROM kanban_card c JOIN kanban_lane l ON l.id = c.lane_id"
+                    " WHERE c.id IN (" + marks + ") AND " + where,
+                    (*batch, *args),
+                ):
+                    meta[row["id"]] = row
         indexed = conn.execute(
             "SELECT count(DISTINCT card_id) FROM kanban_embedding WHERE model = ?",
             (config.EMBED_MODEL,),
@@ -250,16 +281,14 @@ def search(
         if own:
             conn.close()
 
-    threshold = DEFAULT_MIN_SCORE if min_score is None else float(min_score)
-    best = {}
-    for row in rows:
-        score = cosine(vector, unpack(row["vector"]))
-        if score < threshold:
-            continue
-        current = best.get(row["card_id"])
-        if current is None or score > current["score"]:
-            best[row["card_id"]] = {
-                "id": row["card_id"],
+    hits = []
+    for card_id, (score, row_i) in best_chunk.items():
+        row = meta.get(card_id)
+        if row is None:
+            continue  # dropped by the archived/lane/owner/opname filters
+        hits.append(
+            {
+                "id": card_id,
                 "title": row["title"],
                 "lane": row["lane"],
                 "lane_id": row["lane_id"],
@@ -268,10 +297,11 @@ def search(
                 "archived_at": row["archived_at"],
                 "updated_at": row["updated_at"],
                 "score": round(score, 4),
-                "excerpt": " ".join((row["text"] or "").split())[:EXCERPT_CHARS],
+                "excerpt": " ".join((rows[row_i][2] or "").split())[:EXCERPT_CHARS],
             }
+        )
     ranked = order_hits(
-        list(best.values()),
+        hits,
         sort,
         recency_weight=recency_weight,
         recency_tau_days=recency_tau_days,

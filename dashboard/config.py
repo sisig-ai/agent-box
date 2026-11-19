@@ -45,6 +45,22 @@ EMBED_DOC_PREFIX = os.environ.get("DASH_EMBED_DOC_PREFIX", "search_document: ")
 EMBED_QUERY_PREFIX = os.environ.get("DASH_EMBED_QUERY_PREFIX", "search_query: ")
 EMBED_TIMEOUT_S = env_int("DASH_EMBED_TIMEOUT_S", 60)
 
+
+def _keep_alive(raw, default):
+    """Ollama keep_alive: int seconds, or a duration string like '30m'."""
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return raw
+
+
+# Pin the embedding model in Ollama so searches and index writes never pay a
+# cold load (~0.3 s after the default 5-minute keep_alive expires). -1 keeps
+# it resident; the env override also accepts duration strings ('30m').
+EMBED_KEEP_ALIVE = _keep_alive(os.environ.get("DASH_EMBED_KEEP_ALIVE"), -1)
+
 # Telemetry ring-buffer window (seconds); /api/stats/history caps here too.
 TELEMETRY_RETENTION_S = 3900
 

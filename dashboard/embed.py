@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -55,7 +56,9 @@ def embed_texts(texts):
     """Return one vector per text from the configured Ollama model."""
     if not texts:
         return []
-    body = json.dumps({"model": config.EMBED_MODEL, "input": list(texts)}).encode()
+    body = json.dumps(
+        {"model": config.EMBED_MODEL, "input": list(texts), "keep_alive": config.EMBED_KEEP_ALIVE}
+    ).encode()
     request = urllib.request.Request(
         f"{config.OLLAMA_URL}/api/embed",
         data=body,
@@ -203,3 +206,86 @@ def pack(vector):
 
 def unpack(blob):
     return _unpack(blob)
+
+
+# ---------------------------------------------------------------- vector cache
+
+
+class VectorCache:
+    """In-RAM cosine index for one (database, model) pair.
+
+    Search used to re-read every chunk row (~90 MB of vectors plus text) from
+    SQLite per query and cosine-score them row by row; this keeps the stacked
+    float32 matrix resident and answers with one matvec. The embed workers
+    swap in a fresh immutable snapshot per changed key, so readers take one
+    attribute reference and never see a torn matrix/rows pair.
+    """
+
+    def __init__(self):
+        self._snapshot = None  # (matrix, rows, key_rows); rows = ((key, chunk, text), ...)
+        self._source = None  # (str(db_path), model)
+        self._lock = threading.Lock()
+
+    def snapshot(self, conn, table, key_col, model):
+        """The current (matrix, rows, key_rows); loads from SQLite on first use."""
+        source = (str(config.DB_PATH), model)
+        snap = self._snapshot
+        if snap is not None and self._source == source:
+            return snap
+        with self._lock:
+            if self._snapshot is not None and self._source == source:
+                return self._snapshot
+            self._snapshot = self._build(conn, table, key_col, model)
+            self._source = source
+            return self._snapshot
+
+    def _build(self, conn, table, key_col, model):
+        db_rows = conn.execute(
+            f"SELECT {key_col}, chunk, vector, text FROM {table}"
+            f" WHERE model = ? ORDER BY {key_col}, chunk",
+            (model,),
+        ).fetchall()
+        if not db_rows:
+            return np.zeros((0, 0), dtype=np.float32), (), {}
+        pieces = [np.frombuffer(row[2], dtype=np.float32) for row in db_rows]
+        matrix = np.vstack(pieces)
+        rows = tuple((row[0], row[1], row[3]) for row in db_rows)
+        grouped = {}
+        for index, row in enumerate(rows):
+            grouped.setdefault(row[0], []).append(index)
+        return matrix, rows, {key: tuple(ix) for key, ix in grouped.items()}
+
+    def replace_key(self, conn, table, key_col, model, key_id):
+        """Refresh one key's rows after an index write; a gone key drops out.
+
+        No-op when the cache is cold or built for another database/model —
+        the next search rebuilds it anyway."""
+        source = (str(config.DB_PATH), model)
+        with self._lock:
+            if self._snapshot is None or self._source != source:
+                return
+            matrix, rows, key_rows = self._snapshot
+            keep = np.ones(len(rows), dtype=bool)
+            stale = key_rows.get(key_id, ())
+            if stale:
+                keep[np.asarray(stale, dtype=np.int64)] = False
+            kept_indices = np.nonzero(keep)[0]
+            kept_rows = [rows[i] for i in kept_indices]
+            fresh = conn.execute(
+                f"SELECT {key_col}, chunk, vector, text FROM {table}"
+                f" WHERE model = ? AND {key_col} = ? ORDER BY chunk",
+                (model, key_id),
+            ).fetchall()
+            new_key_rows = dict(key_rows)
+            new_key_rows.pop(key_id, None)
+            if fresh:
+                add_matrix = np.vstack(
+                    [np.frombuffer(row[2], dtype=np.float32) for row in fresh]
+                )
+                base = len(kept_rows)
+                new_matrix = np.vstack([matrix[keep], add_matrix])
+                kept_rows = kept_rows + [(row[0], row[1], row[3]) for row in fresh]
+                new_key_rows[key_id] = tuple(range(base, base + len(fresh)))
+            else:
+                new_matrix = matrix[keep]
+            self._snapshot = (new_matrix, tuple(kept_rows), new_key_rows)

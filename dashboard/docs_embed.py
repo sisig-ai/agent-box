@@ -9,6 +9,8 @@ import queue
 import threading
 import time
 
+import numpy as np
+
 from . import config, db
 from . import embed as embed_mod
 from .dates import now_iso
@@ -16,16 +18,19 @@ from .embed import (
     DEFAULT_MIN_SCORE,
     EXCERPT_CHARS,
     EmbedError,
+    VectorCache,
     chunk,
     content_hash,
-    cosine,
+    cosine,  # noqa: F401 - re-exported; tests call docs_embed.cosine
     document_input,
     embed_texts,
     order_hits,
     pack,
     query_input,
-    unpack,
 )
+
+# One shared in-RAM vector index; the embed worker keeps it current.
+_CACHE = VectorCache()
 
 # Tests (and callers that want manual control) turn the background worker off:
 # enqueue becomes a no-op and index_doc is called explicitly.
@@ -70,6 +75,7 @@ def drop(doc_id, conn=None):
     try:
         with conn:
             conn.execute("DELETE FROM doc_embedding WHERE doc_id = ?", (doc_id,))
+        _CACHE.replace_key(conn, "doc_embedding", "doc_id", config.EMBED_MODEL, doc_id)
     finally:
         if own:
             conn.close()
@@ -93,6 +99,7 @@ def index_doc(conn, doc_id, prefix=None, content=None, model=None):
                 "UPDATE doc SET embed_hash = ?, embed_model = ?, embed_at = ? WHERE id = ?",
                 (input_hash(content), model, now_iso(), doc_id),
             )
+        _CACHE.replace_key(conn, "doc_embedding", "doc_id", model, doc_id)
         return 0
     vectors = embed_texts([document_input(piece) for piece in pieces])
     stamp = now_iso()
@@ -110,6 +117,7 @@ def index_doc(conn, doc_id, prefix=None, content=None, model=None):
             "UPDATE doc SET embed_hash = ?, embed_model = ?, embed_at = ? WHERE id = ?",
             (input_hash(content), model, stamp, doc_id),
         )
+    _CACHE.replace_key(conn, "doc_embedding", "doc_id", model, doc_id)
     return len(pieces)
 
 
@@ -215,37 +223,63 @@ def search(
     recency_weight=None,
     recency_tau_days=None,
 ):
-    """Cosine-rank chunks of the active model; best chunk per doc wins."""
+    """Cosine-rank chunks of the active model; best chunk per doc wins.
+
+    Chunks are scored from the in-RAM vector cache with one matvec; doc
+    metadata is fetched only for docs whose best chunk clears the threshold,
+    under the same prefix/author filters as before.
+    """
     query = (query or "").strip()
     if not query:
         raise EmbedError("q is required")
     started = time.time()
-    vector = embed_texts([query_input(query)])[0]
+    vector = np.asarray(embed_texts([query_input(query)])[0], dtype=np.float32)
     own = conn is None
     conn = conn or db.connect()
     try:
-        clauses, args = ["e.model = ?"], [config.EMBED_MODEL]
-        if prefix:
-            clauses.append("(d.prefix = ? OR d.prefix LIKE ? ESCAPE '\\')")
-            escaped = prefix.replace("%", chr(92) + "%").replace("_", chr(92) + "_")
-            args.extend([prefix, f"{escaped}/%"])
-        if prefix_q:
-            escaped = prefix_q.replace("%", chr(92) + "%").replace("_", chr(92) + "_")
-            clauses.append("d.prefix LIKE ? ESCAPE '\\'")
-            args.append(f"%{escaped}%")
-        if author is not None:
-            if author == "":
-                clauses.append("(d.author IS NULL OR d.author = '')")
-            else:
-                clauses.append("d.author = ? COLLATE NOCASE")
-                args.append(author)
-        rows = conn.execute(
-            "SELECT e.doc_id, e.vector, e.text, d.prefix, d.author, d.tags, d.updated_at,"
-            " length(d.content) AS size"
-            " FROM doc_embedding e JOIN doc d ON d.id = e.doc_id"
-            " WHERE " + " AND ".join(clauses),
-            args,
-        ).fetchall()
+        matrix, rows, _key_rows = _CACHE.snapshot(
+            conn, "doc_embedding", "doc_id", config.EMBED_MODEL
+        )
+        if matrix.shape[1] == len(vector):
+            scores = matrix @ vector
+        else:
+            scores = np.zeros(0, dtype=np.float32)
+        threshold = DEFAULT_MIN_SCORE if min_score is None else float(min_score)
+        best_chunk = {}
+        for i in np.nonzero(scores >= threshold)[0]:
+            doc_id = rows[i][0]
+            score = float(scores[i])
+            current = best_chunk.get(doc_id)
+            if current is None or score > current[0]:
+                best_chunk[doc_id] = (score, int(i))
+        meta = {}
+        if best_chunk:
+            clauses, args = [], []
+            if prefix:
+                escaped = prefix.replace("%", chr(92) + "%").replace("_", chr(92) + "_")
+                clauses.append("(prefix = ? OR prefix LIKE ? ESCAPE '\\')")
+                args.extend([prefix, f"{escaped}/%"])
+            if prefix_q:
+                escaped = prefix_q.replace("%", chr(92) + "%").replace("_", chr(92) + "_")
+                clauses.append("prefix LIKE ? ESCAPE '\\'")
+                args.append(f"%{escaped}%")
+            if author is not None:
+                if author == "":
+                    clauses.append("(author IS NULL OR author = '')")
+                else:
+                    clauses.append("author = ? COLLATE NOCASE")
+                    args.append(author)
+            extra = (" AND " + " AND ".join(clauses)) if clauses else ""
+            ids = list(best_chunk)
+            for start in range(0, len(ids), 500):
+                batch = ids[start : start + 500]
+                marks = ",".join("?" for _ in batch)
+                for row in conn.execute(
+                    "SELECT id, prefix, author, tags, updated_at, length(content) AS size"
+                    " FROM doc WHERE id IN (" + marks + ")" + extra,
+                    (*batch, *args),
+                ):
+                    meta[row["id"]] = row
         indexed = conn.execute(
             "SELECT count(DISTINCT doc_id) FROM doc_embedding WHERE model = ?",
             (config.EMBED_MODEL,),
@@ -255,27 +289,25 @@ def search(
         if own:
             conn.close()
 
-    threshold = DEFAULT_MIN_SCORE if min_score is None else float(min_score)
-    best = {}
-    for row in rows:
-        score = cosine(vector, unpack(row["vector"]))
-        if score < threshold:
-            continue
-        current = best.get(row["doc_id"])
-        if current is None or score > current["score"]:
-            excerpt = " ".join((row["text"] or "").split())[:EXCERPT_CHARS]
-            best[row["doc_id"]] = {
-                "id": row["doc_id"],
+    hits = []
+    for doc_id, (score, row_i) in best_chunk.items():
+        row = meta.get(doc_id)
+        if row is None:
+            continue  # dropped by the prefix/author filters
+        hits.append(
+            {
+                "id": doc_id,
                 "prefix": row["prefix"],
                 "author": row["author"],
                 "tags": json.loads(row["tags"] or "[]"),
                 "updated_at": row["updated_at"],
                 "size": row["size"],
                 "score": round(score, 4),
-                "excerpt": excerpt,
+                "excerpt": " ".join((rows[row_i][2] or "").split())[:EXCERPT_CHARS],
             }
+        )
     ranked = order_hits(
-        list(best.values()),
+        hits,
         sort,
         recency_weight=recency_weight,
         recency_tau_days=recency_tau_days,

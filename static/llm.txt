@@ -17,8 +17,9 @@ No authentication. Exposed only over the LAN / tailnet — treat it as private.
 
 ## MCP server (primary interface)
 
-Transport: **Streamable HTTP, stateless**. One JSON-RPC 2.0 message per POST
-(batches are also accepted). No session id and no server-initiated stream, so
+Transport: **Streamable HTTP, stateless**. One JSON-RPC 2.0 message per POST;
+a JSON-RPC **batch** (an array of messages) is also accepted and answered with
+an array. No session id and no server-initiated stream, so
 `GET /mcp` and `DELETE /mcp` answer 405 — that is expected, not a fault.
 Protocol version `2025-06-18` (also accepts `2025-03-26` and `2024-11-05`).
 
@@ -215,6 +216,12 @@ view, not an archive.
 - Move finished cards to Done; archive a single card instead of deleting it, and only call `archive_done` when asked.
 - Group related cards with `opname` (max 100 chars, e.g. `Operation Valhalla`) instead of inventing a parallel board.
 - Track long-running batches and jobs as Progress Bars instead of burying status in a card comment; nest a budget or per-stage bar under the main one and keep `percent` + fields current.
+- **Batching (agents on other hosts):** every MCP call is one HTTP round trip —
+  ~0.3–0.8 s over the tailnet from a remote box versus 5–50 ms of server time.
+  POST a JSON array of messages to `/mcp` to run independent calls in one round
+  trip (e.g. `[add_comment …, update_card …]` when both payloads are already
+  known, or `[get_card …, list_comments …]`). A write whose arguments depend on
+  a read still needs the read first, then one batched write.
 - Timestamps: `date '+%Y-%m-%d %H:%M %z'` on the host. Keep secrets out of bodies and comments.
 
 ## Other endpoints on this host (not covered by MCP)
