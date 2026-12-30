@@ -28,23 +28,19 @@ export default async function globalSetup(_config: FullConfig) {
     await new Promise((r) => setTimeout(r, 500));
   }
 
-  /* Ops board: two extra lanes, cards with bodies. */
-  const board = await j("GET", "/api/kanban");
-  const lanes: string[] = board.lanes.map((l: { lane: string }) => l.lane);
-  if (!lanes.includes("Doing")) await j("POST", "/api/kanban/lanes", { name: "Doing" });
-  if (!lanes.includes("Done")) await j("POST", "/api/kanban/lanes", { name: "Done" });
-
+  /* Ops board: lanes are fixed (Scouting, Building, Proving, Shipped); seed
+     cards into two of them with bodies. */
   await j("POST", "/api/kanban/cards", {
     title: "e2e: polish mobile board",
     owner: "e2e",
-    status: "Doing",
+    status: "Building",
     body: "## Goal\nmake the board daily-drivable on a phone.\n\n- [ ] tab bar\n- [x] snap lanes",
     opname: "mobile-polish",
   });
   await j("POST", "/api/kanban/cards", {
     title: "e2e: verify hydration on deep links",
     owner: "e2e",
-    status: "Done",
+    status: "Shipped",
     body: "Deep link to #/kanban/card-1 and check the console.",
   });
 

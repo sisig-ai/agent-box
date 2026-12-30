@@ -5,7 +5,13 @@ CARD_ID = {
     "minimum": 1,
     "description": "Card id (the number in #/kanban/card-<id>).",
 }
-LANE_REF = {"type": "string", "description": "Lane name (case-insensitive) or numeric lane id."}
+LANE_REF = {
+    "type": "string",
+    "description": (
+        "Lane name (case-insensitive) or numeric lane id. The board has four fixed "
+        "lanes, in order: Scouting, Building, Proving, Shipped."
+    ),
+}
 ARCHIVED = {
     "type": "string",
     "enum": ["exclude", "include", "only"],

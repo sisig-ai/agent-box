@@ -1,9 +1,15 @@
-"""Kanban archiving: migration, archive-done, per-card archive, visibility, lanes."""
+"""Kanban archiving: migration, archive-done, per-card archive, visibility."""
 
 import sqlite3
 
+import pytest
 
-def add(client, title, status="Backlog", **extra):
+from dashboard import kanban
+
+FIXED = ["Scouting", "Building", "Proving", "Shipped"]
+
+
+def add(client, title, status="Scouting", **extra):
     r = client.post("/api/opsboard/cards", json={"title": title, "status": status, **extra})
     assert r.status_code == 201, r.get_json()
     return r.get_json()
@@ -37,19 +43,16 @@ def test_migration_adds_archived_at_without_data_loss(env):
     create_app()  # a second startup is a no-op
     cards = visible(client)
     assert [(c["id"], c["title"], c["owner"], c["status"]) for c in cards] == [
-        (7, "old card", "Kyle Bot", "Done")
+        (7, "old card", "Kyle Bot", "Shipped")
     ]
     assert cards[0]["archived_at"] is None
-    assert [lane["name"] for lane in client.get("/api/opsboard").get_json()["lanes"]] == [
-        "Backlog",
-        "Done",
-    ]
+    assert [lane["name"] for lane in client.get("/api/opsboard").get_json()["lanes"]] == FIXED
 
 
-def test_archive_done_hides_done_cards(client):
-    keep = add(client, "still working", "In Progress")
-    d1 = add(client, "shipped 1", "Done")
-    d2 = add(client, "shipped 2", "Done")
+def test_archive_done_hides_shipped_cards(client):
+    keep = add(client, "still working", "Building")
+    d1 = add(client, "shipped 1", "Shipped")
+    d2 = add(client, "shipped 2", "Shipped")
     r = client.post("/api/opsboard/archive-done")
     assert r.status_code == 200
     body = r.get_json()
@@ -62,47 +65,47 @@ def test_archive_done_hides_done_cards(client):
     listed = client.get("/api/opsboard/archived").get_json()
     assert {c["id"] for c in listed} == {d1["id"], d2["id"]}
     lanes = {lane["name"]: lane for lane in client.get("/api/opsboard").get_json()["lanes"]}
-    assert lanes["Done"]["card_count"] == 0 and lanes["Done"]["archived_count"] == 2
+    assert lanes["Shipped"]["card_count"] == 0 and lanes["Shipped"]["archived_count"] == 2
     # nothing left: a second call archives nothing
     again = client.post("/api/opsboard/archive-done").get_json()
     assert again["archived"] == 0 and again["ids"] == []
 
 
-def test_archive_done_finds_lane_case_insensitively(client):
-    client.patch("/api/opsboard/lanes/done", json={"name": "DONE"})
-    add(client, "x", "done")
+def test_archive_done_matches_lane_case_insensitively(client):
+    add(client, "x", "shipped")
     assert client.post("/api/opsboard/archive-done").get_json()["archived"] == 1
 
 
-def test_archive_done_without_done_lane_is_404(client):
-    client.delete("/api/opsboard/lanes/done")
-    r = client.post("/api/opsboard/archive-done")
-    assert r.status_code == 404 and "Done" in r.get_json()["error"]
+def test_archive_unknown_lane_is_404(client):
+    with pytest.raises(kanban.KanbanError) as exc:
+        kanban.archive_lane("Nope")
+    assert exc.value.status == 404
 
 
 def test_patch_archive_and_unarchive_keeps_positions_contiguous(client):
-    a, b, c = (add(client, n, "To Do") for n in "abc")
+    a, b, c = (add(client, n, "Scouting") for n in "abc")
     r = client.patch(f"/api/opsboard/cards/{b['id']}", json={"archived": True})
     assert r.status_code == 200 and r.get_json()["archived_at"]
-    todo = visible(client, status="to do")
-    assert [(x["title"], x["position"]) for x in todo] == [("a", 0), ("c", 1)]
+    scouting = visible(client, status="scouting")
+    assert [(x["title"], x["position"]) for x in scouting] == [("a", 0), ("c", 1)]
     # archived cards stay readable by id and editable
     got = client.get(f"/api/opsboard/cards/{b['id']}").get_json()
     assert got["archived_at"] and got["title"] == "b"
     client.patch(f"/api/opsboard/cards/{b['id']}", json={"title": "b2"})
-    assert visible(client, status="to do")[1]["title"] == "c"
+    assert visible(client, status="scouting")[1]["title"] == "c"
     # unarchive appends to the bottom of its lane
     r = client.patch(f"/api/opsboard/cards/{b['id']}", json={"archived": False})
     assert r.get_json()["archived_at"] is None
-    todo = visible(client, status="to do")
-    assert [(x["title"], x["position"]) for x in todo] == [("a", 0), ("c", 1), ("b2", 2)]
+    scouting = visible(client, status="scouting")
+    assert [(x["title"], x["position"]) for x in scouting] == [("a", 0), ("c", 1), ("b2", 2)]
     # unarchive into a lane at a position
     client.patch(f"/api/opsboard/cards/{a['id']}", json={"archived": True})
     client.patch(
-        f"/api/opsboard/cards/{a['id']}", json={"archived": False, "status": "done", "position": 0}
+        f"/api/opsboard/cards/{a['id']}",
+        json={"archived": False, "status": "shipped", "position": 0},
     )
-    assert [x["title"] for x in visible(client, status="done")] == ["a"]
-    assert [(x["title"], x["position"]) for x in visible(client, status="to do")] == [
+    assert [x["title"] for x in visible(client, status="shipped")] == ["a"]
+    assert [(x["title"], x["position"]) for x in visible(client, status="scouting")] == [
         ("c", 0),
         ("b2", 1),
     ]
@@ -110,9 +113,9 @@ def test_patch_archive_and_unarchive_keeps_positions_contiguous(client):
 
 
 def test_new_cards_ignore_archived_positions(client):
-    add(client, "old", "Done")
+    add(client, "old", "Shipped")
     client.post("/api/opsboard/archive-done")
-    fresh = add(client, "new", "Done")
+    fresh = add(client, "new", "Shipped")
     assert fresh["position"] == 0
 
 
@@ -128,8 +131,8 @@ def test_archived_must_be_boolean(client):
 
 
 def test_archived_filters_combine(client):
-    add(client, "mine", "Done", owner="Zack Bot")
-    add(client, "theirs", "Done", owner="Kyle Bot")
+    add(client, "mine", "Shipped", owner="Zack Bot")
+    add(client, "theirs", "Shipped", owner="Kyle Bot")
     client.post("/api/opsboard/archive-done")
     mine = client.get("/api/opsboard/archived", query_string={"owner": "zack bot"}).get_json()
     assert [c["title"] for c in mine] == ["mine"]
@@ -137,15 +140,12 @@ def test_archived_filters_combine(client):
     assert visible(client, include_archived="0") == []
 
 
-def test_lane_with_only_archived_cards_needs_target_or_force(client):
-    client.post("/api/opsboard/lanes", json={"name": "Review"})
-    add(client, "r", "Review")
-    card = visible(client, status="review")[0]
+def test_lane_delete_is_rejected_even_with_only_archived_cards(client):
+    add(client, "r", "Proving")
+    card = visible(client, status="proving")[0]
     client.patch(f"/api/opsboard/cards/{card['id']}", json={"archived": True})
-    r = client.delete("/api/opsboard/lanes/review")
-    assert r.status_code == 409 and "archived" in r.get_json()["error"]
-    r = client.delete("/api/opsboard/lanes/review", query_string={"target": "done"})
-    assert r.status_code == 200 and r.get_json()["archived_cards"] == 1
-    moved = client.get(f"/api/opsboard/cards/{card['id']}").get_json()
-    assert moved["status"] == "Done" and moved["archived_at"]
-    assert visible(client, status="done") == []
+    assert client.delete("/api/opsboard/lanes/proving").status_code == 403
+    moved = client.delete("/api/opsboard/lanes/proving", query_string={"target": "shipped"})
+    assert moved.status_code == 403
+    still = client.get(f"/api/opsboard/cards/{card['id']}").get_json()
+    assert still["status"] == "Proving" and still["archived_at"]

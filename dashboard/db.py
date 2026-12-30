@@ -124,5 +124,8 @@ def init_db():
             init_docs_schema(conn)
             init_embed_schema(conn)
             init_log_schema(conn)
+        from .kanban_fixed import migrate_fixed_lanes
+
+        migrate_fixed_lanes()
     finally:
         conn.close()

@@ -1,7 +1,7 @@
 """Subtasks: cards with a parent, hidden from the board."""
 
 
-def make_card(client, title="parent", owner="Cody", opname="Op X", lane="Backlog"):
+def make_card(client, title="parent", owner="Cody", opname="Op X", lane="Scouting"):
     return client.post(
         "/api/opsboard/cards",
         json={"title": title, "owner": owner, "opname": opname, "status": lane},
@@ -43,12 +43,12 @@ def test_subtasks_stay_off_the_board_and_search(client):
 
 def test_lane_is_optional_and_overridable(client):
     parent = make_card(client)
-    sub = add_subtask(client, parent, lane="To Do").get_json()
-    assert sub["status"] == "To Do"
+    sub = add_subtask(client, parent, lane="Building").get_json()
+    assert sub["status"] == "Building"
     moved = client.patch(
-        f"/api/opsboard/cards/{parent['id']}/subtasks/{sub['id']}", json={"lane": "Done"}
+        f"/api/opsboard/cards/{parent['id']}/subtasks/{sub['id']}", json={"lane": "Shipped"}
     ).get_json()
-    assert moved["status"] == "Done"
+    assert moved["status"] == "Shipped"
 
 
 def test_update_and_delete(client):

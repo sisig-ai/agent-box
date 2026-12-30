@@ -27,8 +27,9 @@ SERVER_INFO = {
 }
 
 INSTRUCTIONS = (
-    "Tools for Kix's macmini home server: an Ops Board (kanban lanes, cards with "
-    "markdown bodies, threaded comments, operation names), a Daily Sitrep "
+    "Tools for Kix's macmini home server: an Ops Board (kanban with four fixed "
+    "lanes in order — Scouting, Building, Proving, Shipped — cards with markdown "
+    "bodies, threaded comments, operation names), a Daily Sitrep "
     "(one markdown entry per day in Asia/Manila) plus its weekly schedule, and "
     "shared Progress Bars (nested 0-100 bars with arbitrary k-v fields) for "
     "tracking batches and jobs visually, and Docs: an S3-ish store of long-form "
@@ -37,9 +38,10 @@ INSTRUCTIONS = (
     "tool call (list_access_logs). Dates are YYYY-MM-DD in Manila time and "
     "default to today. Use your agent name as owner/author so work stays "
     "attributable, prefer comments for short progress notes, and keep card bodies "
-    "in the Goal / Context / Progress / Next steps shape. Move finished cards to "
-    "Done rather than deleting them, and only archive lanes or delete things when "
-    "the user asks."
+    "in the Goal / Context / Progress / Next steps shape. Move finished cards "
+    "forward to Shipped rather than deleting them, and only archive Shipped cards "
+    "or delete things when the user asks. The four lanes are fixed: never try to "
+    "add, rename, reorder or delete a lane."
 )
 
 

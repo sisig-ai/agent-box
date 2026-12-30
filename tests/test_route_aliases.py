@@ -42,8 +42,8 @@ def test_kanban_alias_card_lifecycle(client):
     assert r.status_code == 201
     cid = r.get_json()["id"]
     assert client.get(f"/api/opsboard/cards/{cid}").get_json()["title"] == "via alias"
-    assert client.patch(f"/api/kanban/cards/{cid}", json={"status": "done"}).status_code == 200
-    assert client.get(f"/api/kanban/cards/{cid}").get_json()["status"] == "Done"
+    assert client.patch(f"/api/kanban/cards/{cid}", json={"status": "shipped"}).status_code == 200
+    assert client.get(f"/api/kanban/cards/{cid}").get_json()["status"] == "Shipped"
     assert (
         client.get("/api/kanban/cards").get_json() == client.get("/api/opsboard/cards").get_json()
     )
@@ -59,10 +59,15 @@ def test_kanban_alias_lanes(client):
     assert (
         client.get("/api/kanban/lanes").get_json() == client.get("/api/opsboard/lanes").get_json()
     )
-    assert client.post("/api/kanban/lanes", json={"name": "Review"}).status_code == 201
-    assert client.patch("/api/kanban/lanes/review", json={"name": "QA"}).status_code == 200
-    assert "QA" in [lane["name"] for lane in client.get("/api/opsboard/lanes").get_json()]
-    assert client.delete("/api/kanban/lanes/qa").status_code == 200
+    assert client.post("/api/kanban/lanes", json={"name": "Review"}).status_code == 403
+    assert client.patch("/api/kanban/lanes/scouting", json={"name": "QA"}).status_code == 403
+    assert client.delete("/api/kanban/lanes/scouting").status_code == 403
+    assert [lane["name"] for lane in client.get("/api/opsboard/lanes").get_json()] == [
+        "Scouting",
+        "Building",
+        "Proving",
+        "Shipped",
+    ]
     assert (
         client.post("/api/kanban/cards", json={"title": "x", "status": "Nowhere"}).status_code
         == 400

@@ -248,7 +248,7 @@ async def opnames_list(request: Request):
 @router.post("/api/opsboard/archive-done")
 @router.post("/api/kanban/archive-done")
 async def archive_done():
-    return await run_in_threadpool(kanban.archive_lane, "Done")
+    return await run_in_threadpool(kanban.archive_lane, "Shipped")
 
 
 @router.post("/api/opsboard/move-lane")

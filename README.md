@@ -36,9 +36,9 @@ There are eight views in the sidebar, and a thin telemetry strip runs along the 
 
 The board is where the work lives, and most days it is the only view I have open. A card can also point at Docs: a list of prefixes on the card, rendered as nested links that open the doc itself, so the spec or handoff behind a job is one click from the board. The relation is many-to-many, and it reads in both directions: open a doc and a "cards · N" row lists every card that references it, each one a link back to the board.
 
-Lanes are columns and cards are jobs, or the same cards grouped by owner instead: that column layout puts a lane badge on every card and turns drag-and-drop off, because a card moves between lanes, not between people. A card carries an owner, an optional operation name that groups related cards under one label, a markdown body, and a thread of comments. Search is full text and reaches into titles, bodies, comments, owners, and operation names, so a half-remembered phrase from a comment three days ago is enough to find the card.
+Lanes are four fixed columns — Scouting, Building, Proving, Shipped — and cards are jobs, or the same cards grouped by owner instead: that column layout puts a lane badge on every card and turns drag-and-drop off, because a card moves between lanes, not between people. The lanes cannot be added, renamed, reordered or deleted; cards move between them. A card carries an owner, an optional operation name that groups related cards under one label, a markdown body, and a thread of comments. Search is full text and reaches into titles, bodies, comments, owners, and operation names, so a half-remembered phrase from a comment three days ago is enough to find the card.
 
-From my side, I write a card, drop it into To Do, and put the name of the agent that should take it in the owner field. When it reaches Done I archive it with a click, and when the board gets crowded I filter by operation name so that one project's cards are all I see.
+From my side, I write a card, drop it into Scouting, and put the name of the agent that should take it in the owner field. Cards move through Building and Proving, and when they reach Shipped I archive them with a click, and when the board gets crowded I filter by operation name so that one project's cards are all I see.
 
 The search box has the same two passes as Docs. Exact terms hit the FTS index; the vector pass embeds the query and compares it against stored card vectors, so a card about "office lamps and relay wiring" surfaces for "lighting control" even though the words never appear. Semantic-only hits land in their lanes with a score chip, so you can tell them from exact matches.
 
@@ -126,7 +126,7 @@ claude mcp add --transport http agent-box http://HOST:5555/mcp
 
 where `HOST` is the machine's name or its tailnet address.
 
-The more important step is handing the agent `static/llm.txt`, because that file is the contract. It lists every tool with its arguments and explains the date rules, the card body shape, and the conventions that keep people and agents from stepping on each other: use your own name as the owner, read a card before you rewrite it, leave ticked items ticked, move finished cards to Done rather than deleting them, and put long-running jobs on a progress bar instead of in a comment. New agent work should go through MCP; the HTTP API is still there for scripts and older routines.
+The more important step is handing the agent `static/llm.txt`, because that file is the contract. It lists every tool with its arguments and explains the date rules, the card body shape, and the conventions that keep people and agents from stepping on each other: use your own name as the owner, read a card before you rewrite it, leave ticked items ticked, move finished cards to Shipped rather than deleting them, leave the four fixed lanes alone, and put long-running jobs on a progress bar instead of in a comment. New agent work should go through MCP; the HTTP API is still there for scripts and older routines.
 
 There is no authentication anywhere in this, so it belongs on a private network or a tailnet and nowhere else.
 

@@ -204,7 +204,7 @@ def delete_card(args):
 
 
 def archive_done(args):
-    return kanban.archive_lane(args.get("lane") or "Done")
+    return kanban.archive_lane(args.get("lane") or "Shipped")
 
 
 TOOLS = {
@@ -284,6 +284,7 @@ TOOLS = {
                 "q": {"type": "string", "description": "What you are looking for, in plain words."},
                 "status": LANE_REF,
                 "owner": OWNER,
+                "author": AUTHOR,
                 "opname": OPNAME,
                 "archived": ARCHIVED,
                 "limit": {
@@ -355,7 +356,7 @@ TOOLS = {
         "spec": tool_spec(
             "create_card",
             "Create a card",
-            "Add a card. status defaults to the first lane, position to the bottom.",
+            "Add a card. status defaults to the first lane (Scouting), position to the bottom.",
             {
                 "title": {"type": "string", "description": "Card title, max 500 chars."},
                 "owner": OWNER,
@@ -374,7 +375,8 @@ TOOLS = {
             "update_card",
             "Update a card",
             "Patch any subset of title, owner, body, opname, status, position, "
-            "archived, docs. "
+            "archived, docs. status moves the card between the fixed lanes "
+            "(Scouting, Building, Proving, Shipped). "
             "Read the card first when replacing a body, then append to the progress log.",
             {
                 "id": CARD_ID,
@@ -398,7 +400,7 @@ TOOLS = {
         "spec": tool_spec(
             "delete_card",
             "Delete a card",
-            "Delete a card and its comments. Prefer moving finished work to Done.",
+            "Delete a card and its comments. Prefer moving finished work to Shipped.",
             {"id": CARD_ID},
             ["id"],
             destructive=True,
@@ -408,9 +410,10 @@ TOOLS = {
     "archive_done": {
         "spec": tool_spec(
             "archive_done",
-            "Archive the Done lane",
-            "Archive every live card in Done. Sweeps everyone's cards, so only call it when asked.",
-            {"lane": LANE_REF},
+            "Archive the Shipped lane",
+            "Archive every live card in Shipped (or the lane named). Sweeps everyone's "
+            "cards, so only call it when asked.",
+            {"lane": {**LANE_REF, "description": "Lane to archive; defaults to Shipped."}},
         ),
         "handler": archive_done,
     },

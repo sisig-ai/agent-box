@@ -235,10 +235,8 @@ interface LaneColumnProps {
   onToggleOp: (opname: string | null) => void;
   onEditOwner: (card: Card, value: string | null) => void;
   onDelete: (card: Card) => void;
-  onRenameLane: (lane: Lane, name: string) => void;
-  onDeleteLane: (lane: Lane) => void;
   onArchiveDone: () => void;
-  onMoveToDone: (lane: Lane) => void;
+  onMoveToShipped: (lane: Lane) => void;
   onAddCard: (laneId: number, card: { title: string; owner: string; opname: string }) => void;
   onDragStart: (e: React.DragEvent, card: Card) => void;
   onDragEnd: () => void;
@@ -252,8 +250,6 @@ function LaneColumn(props: LaneColumnProps) {
   const [addTitle, setAddTitle] = useState("");
   const [addOwner, setAddOwner] = useState("");
   const [addOpname, setAddOpname] = useState("");
-  const [renameOpen, setRenameOpen] = useState(false);
-  const [renameDraft, setRenameDraft] = useState(lane.name);
   const [dropOver, setDropOver] = useState(false);
   const [armState, setArmState] = useState<"none" | "archive" | "move">("none");
   const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -264,8 +260,10 @@ function LaneColumn(props: LaneColumnProps) {
     [props.boardCards],
   );
 
-  const isDone = lane.name.toLowerCase() === "done";
-  const isWaiting = lane.name.toLowerCase() === "waiting for command";
+  // The board has four fixed lanes; only the completion affordances depend on
+  // which one this column is. Lanes cannot be renamed, added or deleted.
+  const isShipped = lane.name.toLowerCase() === "shipped";
+  const isProving = lane.name.toLowerCase() === "proving";
   const liveCount = cards.filter((c) => !c.archived_at && !c.parent_id).length;
 
   const arm = (kind: "archive" | "move" | "none", fire: () => void, label: string) => {
@@ -291,68 +289,31 @@ function LaneColumn(props: LaneColumnProps) {
     setAddOpname("");
   };
 
-  const commitRename = () => {
-    setRenameOpen(false);
-    const value = renameDraft.trim();
-    if (value && value !== lane.name) props.onRenameLane(lane, value);
-  };
-
   return (
     <div className={`kb-lane${dropOver ? " over" : ""}`} data-lane-id={lane.id}>
       <div className="kb-lane-head">
-        {renameOpen ? (
-          <input
-            className="kb-inline kb-lane-rename"
-            value={renameDraft}
-            maxLength={60}
-            autoFocus
-            onFocus={(e) => e.currentTarget.select()}
-            onChange={(e) => setRenameDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") { e.preventDefault(); commitRename(); }
-              if (e.key === "Escape") setRenameOpen(false);
-            }}
-            onBlur={commitRename}
-          />
-        ) : (
-          <span
-            className="kb-lane-name"
-            title="Click to rename"
-            onClick={() => { setRenameDraft(lane.name); setRenameOpen(true); }}
-          >
-            {lane.name}
-          </span>
-        )}
+        <span className="kb-lane-name">{lane.name}</span>
         <span className="kb-count">{cards.length}</span>
-        {isDone && (
+        {isShipped && (
           <button
             type="button"
             className="kb-archive-btn"
             disabled={!cards.length}
             onClick={() => arm("archive", props.onArchiveDone, "archive?")}
           >
-            {armState === "archive" ? "archive?" : "Archive Done"}
+            {armState === "archive" ? "archive?" : "Archive Shipped"}
           </button>
         )}
-        {isWaiting && (
+        {isProving && (
           <button
             type="button"
             className="kb-archive-btn kb-move-done-btn"
             disabled={!liveCount}
-            onClick={() => arm("move", () => props.onMoveToDone(lane), "move?")}
+            onClick={() => arm("move", () => props.onMoveToShipped(lane), "move?")}
           >
-            {armState === "move" ? `move ${liveCount}?` : "Move to Done"}
+            {armState === "move" ? `move ${liveCount}?` : "Move to Shipped"}
           </button>
         )}
-        <button
-          type="button"
-          className="kb-icon kb-lane-del"
-          title="Delete empty lane"
-          disabled={cards.length > 0}
-          onClick={() => arm("none", () => props.onDeleteLane(lane), "delete?")}
-        >
-          ×
-        </button>
       </div>
       <div
         className="kb-cards"
@@ -464,8 +425,6 @@ export function KanbanView({ active }: { active: boolean }) {
   const [searchTotal, setSearchTotal] = useState(0);
   const [searchNote, setSearchNote] = useState("");
   const [unreadSet, setUnreadSet] = useState<Set<number>>(new Set());
-  const [addLaneOpen, setAddLaneOpen] = useState(false);
-  const [laneDraft, setLaneDraft] = useState("");
   const [modalCardId, setModalCardId] = useState<number | null>(null);
   const [dragId, setDragId] = useState<number | null>(null);
   const [draggingId, setDraggingId] = useState<number | null>(null);
@@ -474,7 +433,6 @@ export function KanbanView({ active }: { active: boolean }) {
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeq = useRef(0);
   const sigRef = useRef("");
-  const laneInputRef = useRef<HTMLInputElement>(null);
   const openModal = useModal();
 
   /* ---- data ---- */
@@ -640,13 +598,15 @@ export function KanbanView({ active }: { active: boolean }) {
     [data, archived],
   );
 
-  const doneLane = useMemo(
-    () => (data?.lanes || []).find((lane) => lane.name.toLowerCase() === "done") || null,
+  // Archived cards are shown in the terminal lane (Shipped), whatever lane they
+  // were archived from.
+  const shippedLane = useMemo(
+    () => (data?.lanes || []).find((lane) => lane.name.toLowerCase() === "shipped") || null,
     [data],
   );
 
   const laneOf = useCallback((card: Card) =>
-    (card.archived_at && doneLane ? doneLane.id : card.lane_id), [doneLane]);
+    (card.archived_at && shippedLane ? shippedLane.id : card.lane_id), [shippedLane]);
 
   const searching = q !== "";
 
@@ -849,20 +809,12 @@ export function KanbanView({ active }: { active: boolean }) {
     });
   }, [mutate]);
 
-  const onMoveToDone = useCallback((lane: Lane) => {
+  const onMoveToShipped = useCallback((lane: Lane) => {
     void mutate(async () => {
-      const r = await opsboardApi.moveLane(lane.name, doneLane?.name || "Done");
+      const r = await opsboardApi.moveLane(lane.name, shippedLane?.name || "Shipped");
       setStatus(`moved ${r.moved} card${r.moved === 1 ? "" : "s"} to ${r.to}`);
     });
-  }, [mutate, doneLane]);
-
-  const onRenameLane = useCallback((lane: Lane, name: string) => {
-    void mutate(() => opsboardApi.patchLane(lane.id, { name }));
-  }, [mutate]);
-
-  const onDeleteLane = useCallback(async (lane: Lane) => {
-    void mutate(() => opsboardApi.deleteLane(lane.id));
-  }, [mutate]);
+  }, [mutate, shippedLane]);
 
   const onAddCard = useCallback((laneId: number, card: { title: string; owner: string; opname: string }) => {
     const payload: Record<string, unknown> = {
@@ -873,13 +825,6 @@ export function KanbanView({ active }: { active: boolean }) {
     if (card.opname.trim()) payload.opname = card.opname.trim();
     void mutate(() => opsboardApi.addCard(payload as never));
   }, [mutate]);
-
-  const addLane = useCallback(() => {
-    const name = laneDraft.trim();
-    setAddLaneOpen(false);
-    setLaneDraft("");
-    if (name) void mutate(() => opsboardApi.addLane(name));
-  }, [laneDraft, mutate]);
 
   useEffect(() => {
     opsboardApi.opnames().then((ops) => setOpnames(ops || [])).catch(() => {});
@@ -894,7 +839,7 @@ export function KanbanView({ active }: { active: boolean }) {
       <div className="kanban-head">
         <div className="kanban-title">
           <h2>Ops Board</h2>
-          <span className="kanban-sub">drag cards between lanes · click a card to open · agents: /api/opsboard</span>
+          <span className="kanban-sub">fixed lanes: Scouting → Building → Proving → Shipped · drag cards to move · click a card to open</span>
         </div>
         <div className="kanban-actions">
           <div className="kb-group" role="group" aria-label="Group cards">
@@ -943,25 +888,6 @@ export function KanbanView({ active }: { active: boolean }) {
             laneNames={laneNames}
             onChange={setFiltersPersist}
           />
-          {!addLaneOpen ? (
-            <DashboardButton title="Add a lane" onClick={() => {
-              setAddLaneOpen(true);
-              setTimeout(() => laneInputRef.current?.focus(), 0);
-            }}>+ lane</DashboardButton>
-          ) : (
-            <input
-              ref={laneInputRef}
-              className="kb-lane-input"
-              maxLength={60}
-              placeholder="Lane name"
-              onChange={(e) => setLaneDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") { e.preventDefault(); addLane(); }
-                if (e.key === "Escape") { e.preventDefault(); setAddLaneOpen(false); setLaneDraft(""); }
-              }}
-              onBlur={addLane}
-            />
-          )}
           <DashboardButton title="Reload the board" onClick={() => refresh(true)}>⟳ refresh</DashboardButton>
         </div>
       </div>
@@ -985,10 +911,8 @@ export function KanbanView({ active }: { active: boolean }) {
             onToggleOp={onToggleOp}
             onEditOwner={onEditOwner}
             onDelete={onDelete}
-            onRenameLane={onRenameLane}
-            onDeleteLane={onDeleteLane}
             onArchiveDone={onArchiveDone}
-            onMoveToDone={onMoveToDone}
+            onMoveToShipped={onMoveToShipped}
             onAddCard={onAddCard}
             onDragStart={onDragStart}
             onDragEnd={onDragEnd}

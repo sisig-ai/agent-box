@@ -204,10 +204,6 @@ export const opsboardApi = {
   opnames: () => get<Opname[]>("/api/opsboard/opnames"),
   archiveDone: () => post<{ archived: number }>("/api/opsboard/archive-done", {}),
   moveLane: (from: string, to: string) => post<{ moved: number; from: string; to: string }>("/api/opsboard/move-lane", { from, to }),
-  addLane: (name: string, position?: number) => post<Lane>("/api/opsboard/lanes", { name, position }),
-  patchLane: (id: number, changes: { name?: string; position?: number }) => patch<Lane>(`/api/opsboard/lanes/${id}`, changes),
-  deleteLane: (id: number, target?: string, force?: boolean) =>
-    del<{ ok?: boolean }>(`/api/opsboard/lanes/${id}${qs({ target, force: force ? 1 : undefined })}`),
 };
 
 export const progressApi = {

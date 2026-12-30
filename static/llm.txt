@@ -66,22 +66,25 @@ not JSON (HTTP 400).
 | `list_cards` | Cards only, same filters. Bodies are omitted unless `include_body` is true. |
 | `list_archived` | Archived cards, most recently archived first. |
 | `get_card` | One card with its full markdown `body` and its `comments` thread. |
-| `search_cards` | `q` (required) + optional `status`, `owner` (alias `author`), `opname`, `archived`, `limit` (default 50, max 200). Full-text (FTS5) over titles, bodies, comments, opnames and owners: words are ANDed and match prefixes, `"a phrase"` is exact, `-word` excludes. Results are best-match first; each has `matched` (`title`/`body`/`comment`/`meta`) and a `snippet` whose hits are wrapped in `\x01…\x02`. Search before creating a card that may already exist. |
+| `search_cards` | `q` (required) + optional `status`, `owner` (alias `author`), `opname`, `archived`, `limit` (default 15, max 200). Full-text (FTS5) over titles, bodies, comments, opnames and owners: words are ANDed and match prefixes, `"a phrase"` is exact, `-word` excludes. Results are best-match first; each has `matched` (`title`/`body`/`comment`/`meta`) and a `snippet` whose hits are wrapped in `\x01…\x02`. Search before creating a card that may already exist. |
 | `list_opnames` | Existing operation names with card counts — reuse a spelling instead of inventing one. |
-| `create_card` | `title` (required), `owner`, `status` (lane, default first lane), `position`, `body`, `opname`. |
-| `update_card` | `id` (required) plus any of `title`, `owner`, `body`, `opname`, `status`, `position`, `archived`. |
-| `delete_card` | Delete a card and its comments. Prefer moving finished work to Done. |
-| `archive_done` | Archive every live card in Done. Sweeps everyone's cards — only when asked. |
+| `create_card` | `title` (required), `owner`, `status` (lane, default first lane `Scouting`), `position`, `body`, `opname`, `docs`. |
+| `update_card` | `id` (required) plus any of `title`, `owner`, `body`, `opname`, `status` (moves the card between the fixed lanes), `position`, `archived`, `docs`. |
+| `delete_card` | Delete a card and its comments. Prefer moving finished work to Shipped. |
+| `archive_done` | Archive every live card in Shipped (or the `lane` named). Sweeps everyone's cards — only when asked. |
 
 **Card comments** — `list_comments(card_id)`, `add_comment(card_id, author, body)`,
 `delete_comment(card_id, comment_id)`. Comments are the easy way to log progress
 without rewriting a body; `add_comment` bumps the card's `updated_at`.
 
-**Lanes (columns)** — `list_lanes`, `create_lane(name, position?)`,
-`update_lane(lane, name?, position?)`, `delete_lane(lane, target?, force?)`.
-A lane is referenced by name (case-insensitive) or numeric id. Deleting a lane
-with cards needs `target` (move them) or `force` (delete them). Don't rename or
-delete lanes unless asked.
+**Lanes (columns)** — `list_lanes()`. The board has four fixed lanes, in this
+order: `Scouting`, `Building`, `Proving`, `Shipped`. Lanes are immutable: there
+are no create, rename, reorder or delete tools, and the HTTP lane-write routes
+are rejected. A lane is referenced by name (case-insensitive) or numeric id.
+Cards move between lanes with `update_card` (`status`, `position`), `create_card`
+(`status`, default first lane `Scouting`) and `move-lane` (bulk move of live
+cards); a card is archived with `update_card {"archived": true}` and the whole
+`Shipped` lane with `archive_done`.
 
 **Daily Sitrep (one markdown entry per day)**
 
@@ -175,7 +178,7 @@ Comments stay in the FTS index only. Indexing runs per card write; use
 
 | Tool | What it does |
 |------|--------------|
-| `semantic_search_cards(q, status?, owner?, opname?, archived?, sort?, limit?)` | Cosine-ranked cards, best chunk per card, 15 by default. Filters behave like `search_cards`. |
+| `semantic_search_cards(q, status?, owner? (alias author?), opname?, archived?, sort?, limit?, min_score?, recency_weight?, recency_tau_days?)` | Cosine-ranked cards, best chunk per card, 15 by default. Filters behave like `search_cards`. |
 | `reindex_cards()` | Queue every card whose vectors are stale, missing or from another model. |
 
 **Cards pointing at Docs**
@@ -213,7 +216,8 @@ view, not an archive.
 - Keep a card's body in the handoff shape: `## Goal` (one-line outcome), `## Context`, `## Agent` (host, provider/model, worktree/branch), `## Status / progress log` (append timestamped lines), `## Findings`, `## Next steps` (`- [ ]` items), `## Links`.
 - Read the card before replacing its body (`get_card`), then append — never rewrite history, and keep items Kix already ticked as `- [x]`.
 - Sitrep items Kix should act on go in as `- [ ] ` task lines on their own line; his ticks persist as `- [x]`, so don't reset them when updating an entry.
-- Move finished cards to Done; archive a single card instead of deleting it, and only call `archive_done` when asked.
+- Move finished cards to Shipped; archive a single card instead of deleting it, and only call `archive_done` when asked.
+- The four lanes are fixed, in order: `Scouting` → `Building` → `Proving` → `Shipped`. Never try to add, rename, reorder or delete a lane; move cards instead.
 - Group related cards with `opname` (max 100 chars, e.g. `Operation Valhalla`) instead of inventing a parallel board.
 - Track long-running batches and jobs as Progress Bars instead of burying status in a card comment; nest a budget or per-stage bar under the main one and keep `percent` + fields current.
 - **Batching (agents on other hosts):** every MCP call is one HTTP round trip —
@@ -268,12 +272,11 @@ Listings take `?archived=exclude|include|only` (default `exclude`) and return
 | GET | `/api/opsboard/cards`, `/api/opsboard/archived` |
 | GET | `/api/opsboard/search?q=&limit=&archived=&status=&owner=&opname=` |
 | GET | `/api/opsboard/opnames` |
-| POST | `/api/opsboard/cards`, `/api/opsboard/archive-done`, `/api/opsboard/move-lane` |
+| POST | `/api/opsboard/cards`, `/api/opsboard/archive-done` (archives the live cards in `Shipped`), `/api/opsboard/move-lane` |
 | GET/PATCH/DELETE | `/api/opsboard/cards/:id` |
 | GET/POST | `/api/opsboard/cards/:id/comments` |
 | DELETE | `/api/opsboard/cards/:id/comments/:commentId` |
-| GET/POST | `/api/opsboard/lanes` |
-| PATCH/DELETE | `/api/opsboard/lanes/:lane` |
+| GET | `/api/opsboard/lanes` (the four fixed lanes; lane write routes are rejected) |
 
 **Deprecated aliases:** `/api/kanban` and every `/api/kanban/...` subpath call
 the same handlers with the same payloads. Swap the prefix for `/api/opsboard` in

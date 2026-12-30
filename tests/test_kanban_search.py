@@ -41,7 +41,7 @@ def test_matches_title_and_marks_the_hit(client):
     hit = body["cards"][0]
     assert hit["matched"] == ["title"]
     assert "\x01Obsidian\x02" in hit["title_marked"]
-    assert hit["lane"] == "Backlog" and hit["lane_id"] == card["lane_id"]
+    assert hit["lane"] == "Scouting" and hit["lane_id"] == card["lane_id"]
     assert hit["snippet"] is None and body["total"] == 1
 
 
@@ -116,9 +116,9 @@ def test_archived_filter(client):
 
 
 def test_filters_by_lane_owner_opname(client):
-    mine = add(client, "obsidian done", owner="forge", opname="Op A", status="Done")
+    mine = add(client, "obsidian done", owner="forge", opname="Op A", status="Shipped")
     add(client, "obsidian elsewhere", owner="kix", opname="Op B")
-    assert ids(find(client, "obsidian", status="done")) == [mine["id"]]
+    assert ids(find(client, "obsidian", status="shipped")) == [mine["id"]]
     assert ids(find(client, "obsidian", owner="FORGE")) == [mine["id"]]
     assert ids(find(client, "obsidian", opname="op a")) == [mine["id"]]
     assert find(client, "obsidian", owner="nobody")["total"] == 0

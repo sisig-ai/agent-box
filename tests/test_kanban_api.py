@@ -1,4 +1,6 @@
-"""Kanban API: default lanes, card lifecycle, ordering, lanes, validation."""
+"""Kanban API: fixed lanes, card lifecycle, ordering, validation."""
+
+FIXED = ["Scouting", "Building", "Proving", "Shipped"]
 
 
 def lane_names(client):
@@ -18,22 +20,23 @@ def titles(client, status):
 
 def test_default_lanes_and_empty_board(client):
     body = client.get("/api/opsboard").get_json()
-    assert [lane["name"] for lane in body["lanes"]] == ["Backlog", "To Do", "In Progress", "Done"]
+    assert [lane["name"] for lane in body["lanes"]] == FIXED
+    assert [lane["position"] for lane in body["lanes"]] == [0, 1, 2, 3]
     assert body["cards"] == []
 
 
 def test_create_defaults_to_first_lane(client):
     card = add(client, "  write docs  ")
     assert card["title"] == "write docs"
-    assert card["status"] == "Backlog"
+    assert card["status"] == "Scouting"
     assert card["owner"] is None
     assert card["position"] == 0
     assert card["created_at"] and card["updated_at"]
 
 
 def test_status_is_case_insensitive(client):
-    card = add(client, "x", status="in progress", owner="hermes")
-    assert card["status"] == "In Progress"
+    card = add(client, "x", status="building", owner="hermes")
+    assert card["status"] == "Building"
     assert card["owner"] == "hermes"
 
 
@@ -51,26 +54,26 @@ def test_get_patch_delete_card(client):
 
 def test_move_between_lanes_and_reorder(client):
     a, b, c = (add(client, n) for n in "abc")
-    assert titles(client, "backlog") == ["a", "b", "c"]
+    assert titles(client, "scouting") == ["a", "b", "c"]
     client.patch(f"/api/opsboard/cards/{c['id']}", json={"position": 0})
-    assert titles(client, "backlog") == ["c", "a", "b"]
-    moved = client.patch(f"/api/opsboard/cards/{a['id']}", json={"status": "DONE"}).get_json()
-    assert moved["status"] == "Done" and moved["position"] == 0
-    assert titles(client, "backlog") == ["c", "b"]
-    client.patch(f"/api/opsboard/cards/{b['id']}", json={"status": "done", "position": 0})
-    assert titles(client, "done") == ["b", "a"]
+    assert titles(client, "scouting") == ["c", "a", "b"]
+    moved = client.patch(f"/api/opsboard/cards/{a['id']}", json={"status": "SHIPPED"}).get_json()
+    assert moved["status"] == "Shipped" and moved["position"] == 0
+    assert titles(client, "scouting") == ["c", "b"]
+    client.patch(f"/api/opsboard/cards/{b['id']}", json={"status": "shipped", "position": 0})
+    assert titles(client, "shipped") == ["b", "a"]
     positions = [x["position"] for x in client.get("/api/opsboard").get_json()["cards"]]
     assert positions == [0, 0, 1]
 
 
 def test_filters(client):
     add(client, "a", owner="Hermes")
-    add(client, "b", owner="kix", status="To Do")
+    add(client, "b", owner="kix", status="Building")
     add(client, "c")
     by_owner = client.get("/api/opsboard", query_string={"owner": "hermes"}).get_json()
     assert [c["title"] for c in by_owner["cards"]] == ["a"]
     assert len(by_owner["lanes"]) == 4
-    assert titles(client, "to do") == ["b"]
+    assert titles(client, "building") == ["b"]
     assert client.get("/api/opsboard", query_string={"status": "nope"}).status_code == 400
 
 
@@ -90,40 +93,39 @@ def test_validation_errors(client):
     assert client.get("/api/opsboard/cards/abc").status_code == 404
 
 
-def test_lane_crud(client):
-    r = client.post("/api/opsboard/lanes", json={"name": "Review", "position": 3})
-    assert r.status_code == 201
-    lane = r.get_json()
-    assert lane_names(client) == ["Backlog", "To Do", "In Progress", "Review", "Done"]
-    assert client.post("/api/opsboard/lanes", json={"name": "review"}).status_code == 409
-    assert client.post("/api/opsboard/lanes", json={"name": "42"}).status_code == 400
-    r = client.patch(f"/api/opsboard/lanes/{lane['id']}", json={"name": "QA"})
-    assert r.get_json()["name"] == "QA"
-    client.patch("/api/opsboard/lanes/qa", json={"position": 0})
-    assert lane_names(client)[0] == "QA"
-    assert client.delete(f"/api/opsboard/lanes/{lane['id']}").status_code == 200
-    assert "QA" not in lane_names(client)
-    assert client.delete("/api/opsboard/lanes/QA").status_code == 404
+def test_lane_mutations_are_rejected(client):
+    assert client.post("/api/opsboard/lanes", json={"name": "Review"}).status_code == 403
+    assert client.post("/api/opsboard/lanes", json={"name": "Scouting"}).status_code == 403
+    assert client.patch("/api/opsboard/lanes/scouting", json={"name": "QA"}).status_code == 403
+    assert client.patch("/api/opsboard/lanes/scouting", json={"position": 3}).status_code == 403
+    assert client.delete("/api/opsboard/lanes/scouting").status_code == 403
+    forced = client.delete("/api/opsboard/lanes/scouting", query_string={"force": "1"})
+    assert forced.status_code == 403
+    assert lane_names(client) == FIXED
+    positions = [lane["position"] for lane in client.get("/api/opsboard").get_json()["lanes"]]
+    assert positions == [0, 1, 2, 3]
+    # cards still move freely across the fixed lanes
+    card = add(client, "x")
+    moved = client.patch(f"/api/opsboard/cards/{card['id']}", json={"status": "Proving"})
+    assert moved.status_code == 200 and moved.get_json()["status"] == "Proving"
 
 
-def test_delete_nonempty_lane(client):
-    add(client, "a", status="To Do")
-    add(client, "b", status="To Do")
-    add(client, "z", status="Backlog")
-    r = client.delete("/api/opsboard/lanes/to%20do")
-    assert r.status_code == 409
-    r = client.delete("/api/opsboard/lanes/To Do", query_string={"target": "backlog"})
-    assert r.status_code == 200 and r.get_json()["moved_to"] == "Backlog"
-    assert titles(client, "Backlog") == ["z", "a", "b"]
-    r = client.delete("/api/opsboard/lanes/Backlog", query_string={"force": "1"})
-    assert r.status_code == 200
-    assert client.get("/api/opsboard").get_json()["cards"] == []
+def test_delete_populated_lane_is_rejected_and_keeps_cards(client):
+    a = add(client, "a", status="Building")
+    b = add(client, "b", status="Building")
+    r = client.delete("/api/opsboard/lanes/Building")
+    assert r.status_code == 403
+    kept = client.get("/api/opsboard/cards", query_string={"status": "Building"}).get_json()
+    assert [c["id"] for c in kept] == [a["id"], b["id"]]
+    assert lane_names(client) == FIXED
 
 
-def test_renamed_lane_keeps_cards(client):
-    card = add(client, "a", status="Done")
-    client.patch("/api/opsboard/lanes/done", json={"name": "Shipped"})
+def test_rename_lane_is_rejected_and_keeps_cards(client):
+    card = add(client, "a", status="Shipped")
+    r = client.patch("/api/opsboard/lanes/shipped", json={"name": "Done"})
+    assert r.status_code == 403
     assert client.get(f"/api/opsboard/cards/{card['id']}").get_json()["status"] == "Shipped"
+    assert lane_names(client) == FIXED
 
 
 def test_kanban_tab_and_docs_served(client):

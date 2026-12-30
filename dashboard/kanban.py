@@ -1,9 +1,10 @@
 """Kanban board persistence (SQLite via ``dashboard.db``).
 
-Lanes are rows, so they can be added, renamed, reordered, and removed through
-the API. Cards belong to one lane and carry a 0-based ``position`` inside it;
-every write renumbers the affected lanes so positions stay contiguous. Writes
-are serialised with a process lock (gunicorn runs one worker, many threads).
+The board has four fixed lanes (``FIXED_LANES``) that cannot be added to,
+renamed, reordered, or deleted through any interface. Cards belong to one lane
+and carry a 0-based ``position`` inside it; every write renumbers the affected
+lanes so positions stay contiguous. Writes are serialised with a process lock
+(gunicorn runs one worker, many threads).
 """
 
 import threading
@@ -11,8 +12,9 @@ import threading
 from . import card_docs, db, kanban_embed
 from .dates import now_iso
 from .kanban_body import with_body_summary
+from .kanban_fixed import FIXED_LANES
 
-DEFAULT_LANES = ("Backlog", "To Do", "In Progress", "Done")
+DEFAULT_LANES = FIXED_LANES
 _WRITE_LOCK = threading.Lock()
 
 
@@ -315,7 +317,7 @@ def update_card(card_id, changes):
     return result
 
 
-def archive_lane(lane_name="Done"):
+def archive_lane(lane_name="Shipped"):
     """Archive every visible card in the lane named ``lane_name`` (case-insensitive)."""
     with _WRITE_LOCK, db.get_db() as conn:
         row = conn.execute(

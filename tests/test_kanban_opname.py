@@ -74,7 +74,7 @@ def test_patch_sets_and_clears(client, prefix, clear):
 
 
 def test_patch_opname_leaves_other_fields_alone(client):
-    card = make(client, "keep", owner="bot", body="# hi", status="To Do")
+    card = make(client, "keep", owner="bot", body="# hi", status="Building")
     after = client.patch(f"/api/opsboard/cards/{card['id']}", json={"opname": "Op"}).get_json()
     for key in ("title", "owner", "body", "status", "lane_id", "position", "archived_at"):
         assert after[key] == card[key]
@@ -82,7 +82,7 @@ def test_patch_opname_leaves_other_fields_alone(client):
 
 def test_patch_other_fields_keeps_opname(client):
     cid = make(client, "keep", opname="Operation Eloquent Moon")["id"]
-    after = client.patch(f"/api/opsboard/cards/{cid}", json={"status": "Done"}).get_json()
+    after = client.patch(f"/api/opsboard/cards/{cid}", json={"status": "Shipped"}).get_json()
     assert after["opname"] == "Operation Eloquent Moon"
 
 

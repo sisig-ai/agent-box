@@ -47,7 +47,7 @@ def test_patch_body_and_clear(client):
     assert r.status_code == 200
     out = r.get_json()
     assert out["body"] == "line1\nline2"
-    assert out["owner"] == "kix" and out["status"] == "Backlog" and out["position"] == 0
+    assert out["owner"] == "kix" and out["status"] == "Scouting" and out["position"] == 0
     assert (
         client.patch(f"/api/opsboard/cards/{card['id']}", json={"body": None}).get_json()["body"]
         == ""

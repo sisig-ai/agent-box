@@ -36,7 +36,12 @@ def test_initialize_advertises_protocol_and_capabilities(client):
     assert result["protocolVersion"] == "2025-06-18"
     assert result["capabilities"] == {"tools": {"listChanged": False}}
     assert result["serverInfo"]["name"] == "macmini-control"
-    assert "Daily Sitrep" in result["instructions"]
+    instructions = result["instructions"]
+    assert "Daily Sitrep" in instructions
+    for lane in ("Scouting", "Building", "Proving", "Shipped"):
+        assert lane in instructions
+    assert "fixed" in instructions and "add, rename, reorder or delete a lane" in instructions
+    assert "Done" not in instructions
 
 
 def test_unknown_protocol_version_falls_back_to_current(client):
@@ -65,9 +70,6 @@ def test_tools_list_covers_board_comments_lanes_and_notes(client):
         "delete_card",
         "archive_done",
         "list_lanes",
-        "create_lane",
-        "update_lane",
-        "delete_lane",
         "list_comments",
         "add_comment",
         "delete_comment",
@@ -135,19 +137,19 @@ def test_card_crud_comments_and_archive_round_trip(client):
         )
     )
     card_id = created["id"]
-    assert created["status"] == "Backlog"
+    assert created["status"] == "Scouting"
     assert created["body"].startswith("## Goal")
 
     fetched = data(call(client, "get_card", id=card_id))
     assert fetched["comments"] == []
 
     moved = data(
-        call(client, "update_card", id=card_id, status="In Progress", position=0, opname="Op MCP")
+        call(client, "update_card", id=card_id, status="Building", position=0, opname="Op MCP")
     )
-    assert moved["status"] == "In Progress"
+    assert moved["status"] == "Building"
     assert moved["opname"] == "Op MCP"
 
-    board = data(call(client, "board_overview", status="in progress"))
+    board = data(call(client, "board_overview", status="building"))
     assert [card["id"] for card in board["cards"]] == [card_id]
 
     comment = data(call(client, "add_comment", card_id=card_id, author="Forge", body="started"))
@@ -158,11 +160,11 @@ def test_card_crud_comments_and_archive_round_trip(client):
     assert data(call(client, "list_archived"))["cards"][0]["id"] == card_id
     assert data(call(client, "board_overview"))["cards"] == []
 
-    data(call(client, "update_card", id=card_id, archived=False, status="Done"))
-    assert data(call(client, "list_cards", status="done"))["cards"][0]["id"] == card_id
+    data(call(client, "update_card", id=card_id, archived=False, status="Shipped"))
+    assert data(call(client, "list_cards", status="shipped"))["cards"][0]["id"] == card_id
 
     archived = data(call(client, "archive_done"))
-    assert archived["archived"] == 1 and archived["lane"] == "Done"
+    assert archived["archived"] == 1 and archived["lane"] == "Shipped"
 
     deleted = data(call(client, "delete_card", id=card_id))
     assert deleted["deleted"] is True
@@ -181,7 +183,7 @@ def test_search_cards_finds_titles_bodies_and_comments(client):
     assert found["cards"][1]["snippet_source"] == "comment"
     assert found["total"] == 2
 
-    milk = data(call(client, "search_cards", q="milk", status="backlog"))
+    milk = data(call(client, "search_cards", q="milk", status="scouting"))
     assert milk["cards"][0]["card_id"] == second["id"]
     assert data(call(client, "search_cards", q="nothinghere"))["total"] == 0
 
@@ -208,14 +210,32 @@ def test_author_alias_filters_like_owner(client):
     assert both["isError"] is True
 
 
-def test_lane_crud(client):
-    lane = data(call(client, "create_lane", name="QA", position=1))
-    assert lane["name"] == "QA"
-    renamed = data(call(client, "update_lane", lane="QA", name="Review"))
-    assert renamed["name"] == "Review"
-    assert [row["name"] for row in data(call(client, "list_lanes"))["lanes"]].count("Review") == 1
-    removed = data(call(client, "delete_lane", lane="Review"))
-    assert removed["deleted"] == "Review"
+def test_lanes_are_fixed_and_lane_writes_are_gone(client):
+    names = [row["name"] for row in data(call(client, "list_lanes"))["lanes"]]
+    assert names == ["Scouting", "Building", "Proving", "Shipped"]
+    tools = {tool["name"] for tool in rpc(client, "tools/list")["result"]["tools"]}
+    for gone in ("create_lane", "update_lane", "delete_lane"):
+        assert gone not in tools
+        reply = rpc(client, "tools/call", {"name": gone, "arguments": {}})
+        assert reply["error"]["code"] == -32602
+
+
+def test_board_tool_schemas_and_guidance_name_fixed_lanes(client):
+    tools = {tool["name"]: tool for tool in rpc(client, "tools/list")["result"]["tools"]}
+    status = tools["update_card"]["inputSchema"]["properties"]["status"]
+    for lane in ("Scouting", "Building", "Proving", "Shipped"):
+        assert lane in status["description"]
+    assert "Scouting" in tools["create_card"]["description"]
+    assert "Shipped" in tools["delete_card"]["description"]
+    assert "Shipped" in tools["archive_done"]["description"]
+    assert "Shipped" in tools["archive_done"]["inputSchema"]["properties"]["lane"]["description"]
+    doc = client.get("/llm.txt").data.decode()
+    for lane in ("Scouting", "Building", "Proving", "Shipped"):
+        assert lane in doc
+    assert "four fixed lanes" in doc
+    assert "Move finished cards to Shipped" in doc
+    for gone in ("create_lane", "update_lane", "delete_lane"):
+        assert gone not in doc
 
 
 def test_sitrep_crud(client):
